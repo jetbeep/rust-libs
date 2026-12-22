@@ -58,6 +58,22 @@ impl Default for ServerRequestParams {
     }
 }
 
+/// Sets the display backlight to `percent` (clamped to `0..=100`).
+///
+/// Synchronous with no error path, so it can be called straight from an LVGL callback. On desktop
+/// the value is only recorded and logged; the SDL window is never touched.
+pub fn backlight_set(percent: u8) {
+    let applied = crate::backlight_state::BACKLIGHT.set(percent);
+    log::info!("bus::backlight_set({percent}) -> {applied}% (desktop: recorded, no display)");
+}
+
+/// Last value passed to [`backlight_set`] (already clamped), or `None` until the first call.
+///
+/// Firmware owns the backlight at boot, so core does not know the initial value.
+pub fn backlight_get() -> Option<u8> {
+    crate::backlight_state::BACKLIGHT.get()
+}
+
 /// Server response: HTTP `status_code` plus the `data` payload, matching the
 /// backend envelope `{ "status_code": <int>, "data": {...} }`.
 #[derive(Clone, Debug, PartialEq)]
@@ -649,3 +665,20 @@ pub fn barcode_subscribe() -> BarcodeReceiver {
 
 #[cfg(not(feature = "simulator"))]
 pub fn barcode_unsubscribe() {}
+
+#[cfg(test)]
+mod backlight_tests {
+    use super::*;
+
+    // One test only: it uses the process-global store, so a second one would race under the
+    // parallel test runner.
+    #[test]
+    fn backlight_set_clamps_and_get_reads_it_back() {
+        backlight_set(30);
+        assert_eq!(backlight_get(), Some(30));
+        backlight_set(150);
+        assert_eq!(backlight_get(), Some(100));
+        backlight_set(0);
+        assert_eq!(backlight_get(), Some(0));
+    }
+}

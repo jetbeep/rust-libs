@@ -54,6 +54,8 @@ pub mod crc64;
 
 pub mod generation;
 
+mod backlight_state;
+
 #[cfg(any(feature = "platform-zephyr", test))]
 mod device_settings_cache;
 
