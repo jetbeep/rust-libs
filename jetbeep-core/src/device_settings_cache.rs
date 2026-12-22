@@ -615,4 +615,52 @@ mod tests {
         assert!(!state.refresh_in_flight);
         assert!(!state.response_matches(2, &settings(7)));
     }
+
+    fn jetbeep_display(settings: &DeviceSettings) -> Option<crate::proto::JetbeepDisplaySettings> {
+        match settings.display_settings.as_ref()?.display.as_ref()? {
+            crate::proto::display_settings::Display::JetbeepSettings(j) => Some(j.clone()),
+            _ => None,
+        }
+    }
+
+    /// Hand-written wire bytes (never `encode_to_vec`), so regenerating the code cannot hide
+    /// drift. Wire path: DeviceSettings.display_settings = field 5 (tag 0x2A),
+    /// DisplaySettings.jetbeep_settings = field 3 (tag 0x1A), brightness = field 1 (tag 0x08),
+    /// always_on = field 2 (tag 0x10).
+    #[test]
+    fn always_on_field_two_decodes_true() {
+        let bytes = [0x2A, 0x06, 0x1A, 0x04, 0x08, 0x1E, 0x10, 0x01];
+        let decoded = DeviceSettings::decode(bytes.as_slice()).expect("protobuf should decode");
+        let jetbeep = jetbeep_display(&decoded).expect("jetbeep_settings should be present");
+
+        assert_eq!((jetbeep.brightness, jetbeep.always_on), (30, true));
+    }
+
+    #[test]
+    fn missing_always_on_decodes_false() {
+        let bytes = [0x2A, 0x04, 0x1A, 0x02, 0x08, 0x1E];
+        let decoded = DeviceSettings::decode(bytes.as_slice()).expect("protobuf should decode");
+        let jetbeep = jetbeep_display(&decoded).expect("jetbeep_settings should be present");
+
+        assert_eq!((jetbeep.brightness, jetbeep.always_on), (30, false));
+    }
+
+    #[test]
+    fn explicit_false_always_on_decodes_false() {
+        let bytes = [0x2A, 0x06, 0x1A, 0x04, 0x08, 0x1E, 0x10, 0x00];
+        let decoded = DeviceSettings::decode(bytes.as_slice()).expect("protobuf should decode");
+        let jetbeep = jetbeep_display(&decoded).expect("jetbeep_settings should be present");
+
+        assert_eq!((jetbeep.brightness, jetbeep.always_on), (30, false));
+    }
+
+    #[test]
+    fn always_on_accepted_in_simulator_json() {
+        let parsed = serde_json::from_str::<crate::proto::JetbeepDisplaySettings>(
+            r#"{"brightness":30,"always_on":true}"#,
+        )
+        .expect("simulator JSON should accept always_on");
+
+        assert_eq!((parsed.brightness, parsed.always_on), (30, true));
+    }
 }

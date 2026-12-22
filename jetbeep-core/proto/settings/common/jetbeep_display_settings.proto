@@ -1,5 +1,6 @@
 syntax = "proto3";
 
 message JetbeepDisplaySettings {
-    uint32 brightness = 1;
+    uint32 brightness = 1; // 0 - 100
+    bool always_on = 2; // display is always on
 }
