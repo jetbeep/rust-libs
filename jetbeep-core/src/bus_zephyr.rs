@@ -597,6 +597,32 @@ pub async fn barcode_scanner_stop() -> Result<(), Error> {
 	receiver.await.unwrap()
 }
 
+unsafe extern "C" {
+	/// Implemented in screen.git `app/src/backlight.c` (declared in `backlight.h`); clamps values
+	/// above 100 itself.
+	fn screen_backlight_set(percent: u8);
+}
+
+/// Sets the display backlight to `percent` (clamped to `0..=100`).
+///
+/// Synchronous with no error path, so it can be called straight from an LVGL callback. The
+/// clamped value is stored for [`backlight_get`] before the C layer is called.
+pub fn backlight_set(percent: u8) {
+	let applied = crate::backlight_state::BACKLIGHT.set(percent);
+	log::info!("bus::backlight_set({percent}) -> {applied}%");
+	// SAFETY: `screen_backlight_set` is a plain C function taking a value argument and no
+	// pointers (screen.git `app/src/backlight.c`). It is called on the workq/LVGL thread, like
+	// `sleep()` does, and clamps to 100 itself.
+	unsafe { screen_backlight_set(applied) };
+}
+
+/// Last value passed to [`backlight_set`] (already clamped), or `None` until the first call.
+///
+/// Firmware owns the backlight at boot, so core does not know the initial value.
+pub fn backlight_get() -> Option<u8> {
+	crate::backlight_state::BACKLIGHT.get()
+}
+
 /// Sends POLL_CMD_SLEEP to mainboard asynchronously.
 ///
 /// Once the C bus layer has queued the request, turns the backlight off and
@@ -609,7 +635,6 @@ pub async fn barcode_scanner_stop() -> Result<(), Error> {
 /// dropped by the generation gate together with this task.
 pub async fn sleep() -> Result<(), Error> {
 	unsafe extern "C" {
-		fn screen_backlight_set(percent: u8);
 		fn rust_workq_request_shutdown();
 	}
 
