@@ -13,13 +13,21 @@ use crate::proto::DeviceSettings;
 #[cfg(feature = "platform-zephyr")]
 const CACHE_DIR: &str = "/lfs1/sys";
 #[cfg(feature = "platform-zephyr")]
-const CACHE_PATH: &str = "/lfs1/sys/device_settings.pb";
+const CACHE_PATH: &str = "/lfs1/sys/device_settings.v2.pb";
 #[cfg(feature = "platform-zephyr")]
-const CACHE_TEMP_PATH: &str = "/lfs1/sys/device_settings.pb.tmp";
+const CACHE_TEMP_PATH: &str = "/lfs1/sys/device_settings.v2.pb.tmp";
+// The 1.0.12 cache files: written by a reader that dropped field 2 (always_on), so they are
+// deleted and never read.
+#[cfg(feature = "platform-zephyr")]
+const LEGACY_CACHE_PATH: &str = "/lfs1/sys/device_settings.pb";
+#[cfg(feature = "platform-zephyr")]
+const LEGACY_CACHE_TEMP_PATH: &str = "/lfs1/sys/device_settings.pb.tmp";
 #[cfg(feature = "platform-zephyr")]
 const EINVAL: i32 = 22;
 #[cfg(feature = "platform-zephyr")]
 const EIO: i32 = 5;
+#[cfg(feature = "platform-zephyr")]
+const ENOENT: i32 = 2;
 
 type Waiter = oneshot::Sender<Result<DeviceSettings, Error>>;
 
@@ -191,6 +199,36 @@ pub(crate) fn start() {
         cache.expected.log_value()
     );
     drive(action);
+    remove_legacy_cache_files();
+}
+
+/// Best-effort removal of the 1.0.12 cache files. Runs as its own executor task after the load
+/// was queued, so it cannot delay, reorder or fail the settings load.
+#[cfg(feature = "platform-zephyr")]
+fn remove_legacy_cache_files() {
+    crate::executor::run(async {
+        remove_legacy_file(LEGACY_CACHE_TEMP_PATH).await;
+        remove_legacy_file(LEGACY_CACHE_PATH).await;
+    });
+}
+
+#[cfg(feature = "platform-zephyr")]
+async fn remove_legacy_file(path: &'static str) {
+    match crate::fs::unlink(path).await {
+        Ok(()) => {
+            log::info!("device settings cache: removed legacy cache file {}", path);
+        }
+        // Every boot after the first one lands here; staying silent keeps the log clean.
+        Err(error) if error.code == -ENOENT => {}
+        Err(error) => {
+            log::warn!(
+                "device settings cache: cannot remove legacy cache file {}: {} ({})",
+                path,
+                error.code,
+                error.message
+            );
+        }
+    }
 }
 
 #[cfg(feature = "platform-zephyr")]
