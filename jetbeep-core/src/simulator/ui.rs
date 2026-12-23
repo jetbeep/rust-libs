@@ -1093,23 +1093,24 @@ unsafe extern "C" fn scan_click_cb(e: *mut lv_event_t) {
 // ── Session reset (debug) ──
 
 std::thread_local! {
-    static SESSION_RESET_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+    static SESSION_RESET_HOOK: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
 /// Register the hook behind the "Reset session" button. The app passes a closure that resets
 /// its session in place and shows a fresh Home. Simulator only; single LVGL thread.
 pub fn set_session_reset_hook(hook: Box<dyn Fn()>) {
-    SESSION_RESET_HOOK.with(|h| *h.borrow_mut() = Some(hook));
+    SESSION_RESET_HOOK.with(|h| *h.borrow_mut() = Some(std::rc::Rc::from(hook)));
 }
 
 /// Call the registered session-reset hook, if any. No-op when unset.
 pub fn trigger_session_reset() {
-    SESSION_RESET_HOOK.with(|h| {
-        if let Some(hook) = h.borrow().as_ref() {
-            hook();
-        }
-    });
+    // Clone the hook out so the borrow ends before it runs: a hook that registers a new hook
+    // would otherwise panic on `borrow_mut`.
+    let hook = SESSION_RESET_HOOK.with(|h| h.borrow().clone());
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 /// Add a "Reset session" button left of the settings gear, in the same top row.
