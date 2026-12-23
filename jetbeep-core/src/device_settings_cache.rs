@@ -701,4 +701,25 @@ mod tests {
 
         assert_eq!((parsed.brightness, parsed.always_on), (30, true));
     }
+
+    /// The nested shape a simulator_config.json `device_settings` object uses to toggle
+    /// always_on; an absent key must read as disabled.
+    #[test]
+    fn simulator_device_settings_json_toggles_always_on() {
+        let parse = |jetbeep: &str| {
+            let json = alloc::format!(
+                r#"{{"display_settings":{{"display":{{"JetbeepSettings":{jetbeep}}}}}}}"#
+            );
+            let settings = serde_json::from_str::<DeviceSettings>(&json)
+                .expect("simulator device_settings JSON should parse");
+            jetbeep_display(&settings).map(|j| j.always_on)
+        };
+
+        assert_eq!(parse(r#"{"brightness":100,"always_on":true}"#), Some(true));
+        assert_eq!(
+            parse(r#"{"brightness":100,"always_on":false}"#),
+            Some(false)
+        );
+        assert_eq!(parse(r#"{"brightness":100}"#), Some(false));
+    }
 }
