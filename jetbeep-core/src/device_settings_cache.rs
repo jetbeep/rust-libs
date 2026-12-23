@@ -13,13 +13,21 @@ use crate::proto::DeviceSettings;
 #[cfg(feature = "platform-zephyr")]
 const CACHE_DIR: &str = "/lfs1/sys";
 #[cfg(feature = "platform-zephyr")]
-const CACHE_PATH: &str = "/lfs1/sys/device_settings.pb";
+const CACHE_PATH: &str = "/lfs1/sys/device_settings.v2.pb";
 #[cfg(feature = "platform-zephyr")]
-const CACHE_TEMP_PATH: &str = "/lfs1/sys/device_settings.pb.tmp";
+const CACHE_TEMP_PATH: &str = "/lfs1/sys/device_settings.v2.pb.tmp";
+// The 1.0.12 cache files: written by a reader that dropped field 2 (always_on), so they are
+// deleted and never read.
+#[cfg(feature = "platform-zephyr")]
+const LEGACY_CACHE_PATH: &str = "/lfs1/sys/device_settings.pb";
+#[cfg(feature = "platform-zephyr")]
+const LEGACY_CACHE_TEMP_PATH: &str = "/lfs1/sys/device_settings.pb.tmp";
 #[cfg(feature = "platform-zephyr")]
 const EINVAL: i32 = 22;
 #[cfg(feature = "platform-zephyr")]
 const EIO: i32 = 5;
+#[cfg(feature = "platform-zephyr")]
+const ENOENT: i32 = 2;
 
 type Waiter = oneshot::Sender<Result<DeviceSettings, Error>>;
 
@@ -191,6 +199,36 @@ pub(crate) fn start() {
         cache.expected.log_value()
     );
     drive(action);
+    remove_legacy_cache_files();
+}
+
+/// Best-effort removal of the 1.0.12 cache files. Runs as its own executor task after the load
+/// was queued, so it cannot delay, reorder or fail the settings load.
+#[cfg(feature = "platform-zephyr")]
+fn remove_legacy_cache_files() {
+    crate::executor::run(async {
+        remove_legacy_file(LEGACY_CACHE_TEMP_PATH).await;
+        remove_legacy_file(LEGACY_CACHE_PATH).await;
+    });
+}
+
+#[cfg(feature = "platform-zephyr")]
+async fn remove_legacy_file(path: &'static str) {
+    match crate::fs::unlink(path).await {
+        Ok(()) => {
+            log::info!("device settings cache: removed legacy cache file {}", path);
+        }
+        // Every boot after the first one lands here; staying silent keeps the log clean.
+        Err(error) if error.code == -ENOENT => {}
+        Err(error) => {
+            log::warn!(
+                "device settings cache: cannot remove legacy cache file {}: {} ({})",
+                path,
+                error.code,
+                error.message
+            );
+        }
+    }
 }
 
 #[cfg(feature = "platform-zephyr")]
@@ -614,5 +652,74 @@ mod tests {
         assert!(!state.fs_loaded);
         assert!(!state.refresh_in_flight);
         assert!(!state.response_matches(2, &settings(7)));
+    }
+
+    fn jetbeep_display(settings: &DeviceSettings) -> Option<crate::proto::JetbeepDisplaySettings> {
+        match settings.display_settings.as_ref()?.display.as_ref()? {
+            crate::proto::display_settings::Display::JetbeepSettings(j) => Some(j.clone()),
+            _ => None,
+        }
+    }
+
+    /// Hand-written wire bytes (never `encode_to_vec`), so regenerating the code cannot hide
+    /// drift. Wire path: DeviceSettings.display_settings = field 5 (tag 0x2A),
+    /// DisplaySettings.jetbeep_settings = field 3 (tag 0x1A), brightness = field 1 (tag 0x08),
+    /// always_on = field 2 (tag 0x10).
+    #[test]
+    fn always_on_field_two_decodes_true() {
+        let bytes = [0x2A, 0x06, 0x1A, 0x04, 0x08, 0x1E, 0x10, 0x01];
+        let decoded = DeviceSettings::decode(bytes.as_slice()).expect("protobuf should decode");
+        let jetbeep = jetbeep_display(&decoded).expect("jetbeep_settings should be present");
+
+        assert_eq!((jetbeep.brightness, jetbeep.always_on), (30, true));
+    }
+
+    #[test]
+    fn missing_always_on_decodes_false() {
+        let bytes = [0x2A, 0x04, 0x1A, 0x02, 0x08, 0x1E];
+        let decoded = DeviceSettings::decode(bytes.as_slice()).expect("protobuf should decode");
+        let jetbeep = jetbeep_display(&decoded).expect("jetbeep_settings should be present");
+
+        assert_eq!((jetbeep.brightness, jetbeep.always_on), (30, false));
+    }
+
+    #[test]
+    fn explicit_false_always_on_decodes_false() {
+        let bytes = [0x2A, 0x06, 0x1A, 0x04, 0x08, 0x1E, 0x10, 0x00];
+        let decoded = DeviceSettings::decode(bytes.as_slice()).expect("protobuf should decode");
+        let jetbeep = jetbeep_display(&decoded).expect("jetbeep_settings should be present");
+
+        assert_eq!((jetbeep.brightness, jetbeep.always_on), (30, false));
+    }
+
+    #[test]
+    fn always_on_accepted_in_simulator_json() {
+        let parsed = serde_json::from_str::<crate::proto::JetbeepDisplaySettings>(
+            r#"{"brightness":30,"always_on":true}"#,
+        )
+        .expect("simulator JSON should accept always_on");
+
+        assert_eq!((parsed.brightness, parsed.always_on), (30, true));
+    }
+
+    /// The nested shape a simulator_config.json `device_settings` object uses to toggle
+    /// always_on; an absent key must read as disabled.
+    #[test]
+    fn simulator_device_settings_json_toggles_always_on() {
+        let parse = |jetbeep: &str| {
+            let json = alloc::format!(
+                r#"{{"display_settings":{{"display":{{"JetbeepSettings":{jetbeep}}}}}}}"#
+            );
+            let settings = serde_json::from_str::<DeviceSettings>(&json)
+                .expect("simulator device_settings JSON should parse");
+            jetbeep_display(&settings).map(|j| j.always_on)
+        };
+
+        assert_eq!(parse(r#"{"brightness":100,"always_on":true}"#), Some(true));
+        assert_eq!(
+            parse(r#"{"brightness":100,"always_on":false}"#),
+            Some(false)
+        );
+        assert_eq!(parse(r#"{"brightness":100}"#), Some(false));
     }
 }
