@@ -126,6 +126,14 @@ const RIGHT_PANEL_W: i32 = CTRL_ITEM_W + KEYPAD_PAD * 2;
 /// Floating settings button, pinned to the top-right corner of the screen.
 const SETTINGS_BTN_SIZE: i32 = px(30);
 const SETTINGS_BTN_MARGIN: i32 = px(6);
+/// Width of the floating "Reset session" button, wide enough for its label in the 30 px font.
+const SESSION_RESET_BTN_W: i32 = px(90);
+/// Gap between the "Reset session" button and the settings gear to its right.
+const SESSION_RESET_BTN_GAP: i32 = SETTINGS_BTN_MARGIN;
+/// Width of the floating "Screensaver" button, wide enough for its label in the 30 px font.
+const SCREENSAVER_BTN_W: i32 = px(90);
+/// Gap between the "Screensaver" button and the "Reset session" button to its right.
+const SCREENSAVER_BTN_GAP: i32 = SETTINGS_BTN_MARGIN;
 /// Keeps the control column clear of the floating settings button.
 const CTRL_PANEL_TOP_PAD: i32 =
     SETTINGS_BTN_MARGIN * 2 + SETTINGS_BTN_SIZE - WIN_PAD;
@@ -253,8 +261,11 @@ pub fn create_window(catalog: &super::layouts::LayoutCatalog) {
     create_keypad(&ctrl_panel);
     let (barcode_input, scan_btn) = create_barcode_scanner(&ctrl_panel);
     lv_group_add_obj(&group, &barcode_input);
-    // Floating gear button, pinned to the top-right corner of the screen.
+    // Floating buttons pinned to the top-right corner: the gear, left of it "Reset session" and
+    // left of that "Screensaver".
     create_settings_button(&screen);
+    create_session_reset_button(&screen);
+    create_screensaver_button(&screen);
 
     let sim_disp_ptr = sim_disp.disp;
     UI.with(|ui| {
@@ -1083,6 +1094,124 @@ unsafe extern "C" fn scan_click_cb(e: *mut lv_event_t) {
     lv_textarea_set_text(&ta, "");
 
     std::mem::forget(ta); // don't drop — LVGL owns it
+}
+
+// ── Session reset (debug) ──
+
+std::thread_local! {
+    static SESSION_RESET_HOOK: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Register the hook behind the "Reset session" button. The app passes a closure that resets
+/// its session in place and shows a fresh Home. Simulator only; single LVGL thread.
+pub fn set_session_reset_hook(hook: Box<dyn Fn()>) {
+    SESSION_RESET_HOOK.with(|h| *h.borrow_mut() = Some(std::rc::Rc::from(hook)));
+}
+
+/// Call the registered session-reset hook, if any. No-op when unset.
+pub fn trigger_session_reset() {
+    // Clone the hook out so the borrow ends before it runs: a hook that registers a new hook
+    // would otherwise panic on `borrow_mut`.
+    let hook = SESSION_RESET_HOOK.with(|h| h.borrow().clone());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+/// Add a "Reset session" button left of the settings gear, in the same top row.
+fn create_session_reset_button(screen: &LvObj) {
+    let btn = lv_button_create(screen);
+    lv_obj_set_size(&btn, SESSION_RESET_BTN_W, SETTINGS_BTN_SIZE);
+    lv_obj_align(
+        &btn,
+        LvAlign::TopRight,
+        -(SETTINGS_BTN_MARGIN + SETTINGS_BTN_SIZE + SESSION_RESET_BTN_GAP),
+        SETTINGS_BTN_MARGIN,
+    );
+    lv_obj_set_style_bg_color(&btn, lv_color_hex_fn(0xB71C1C), 0);
+    lv_obj_set_style_radius(&btn, px(6), 0);
+    lv_obj_set_style_pad_all(&btn, 0, 0);
+
+    let label = lv_label_create(&btn);
+    lv_label_set_text(&label, "Reset session");
+    lv_obj_align(&label, LvAlign::Center, 0, 0);
+    lv_obj_set_style_text_color(&label, lv_color_hex_fn(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(&label, &lv_font_montserrat_30(), 0);
+
+    lv_obj_add_event_cb(
+        &btn,
+        session_reset_click_cb,
+        LV_EVENT_CLICKED,
+        std::ptr::null_mut(),
+    );
+    // LvObj has no Drop, so the LVGL-owned button and label simply outlive these handles.
+}
+
+unsafe extern "C" fn session_reset_click_cb(_e: *mut lv_event_t) {
+    log::info!("simulator: reset session requested");
+    trigger_session_reset();
+}
+
+// ── Screensaver (debug) ──
+
+std::thread_local! {
+    static SCREENSAVER_HOOK: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Register the hook behind the "Screensaver" button. The app passes a closure that opens its
+/// screensaver. Simulator only; single LVGL thread.
+pub fn set_screensaver_hook(hook: Box<dyn Fn()>) {
+    SCREENSAVER_HOOK.with(|h| *h.borrow_mut() = Some(std::rc::Rc::from(hook)));
+}
+
+/// Call the registered screensaver hook, if any. No-op when unset.
+pub fn trigger_screensaver() {
+    // Clone the hook out so the borrow ends before it runs: a hook that registers a new hook
+    // would otherwise panic on `borrow_mut`.
+    let hook = SCREENSAVER_HOOK.with(|h| h.borrow().clone());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+/// Add a "Screensaver" button left of the "Reset session" button, in the same top row.
+fn create_screensaver_button(screen: &LvObj) {
+    let btn = lv_button_create(screen);
+    lv_obj_set_size(&btn, SCREENSAVER_BTN_W, SETTINGS_BTN_SIZE);
+    lv_obj_align(
+        &btn,
+        LvAlign::TopRight,
+        -(SETTINGS_BTN_MARGIN
+            + SETTINGS_BTN_SIZE
+            + SESSION_RESET_BTN_GAP
+            + SESSION_RESET_BTN_W
+            + SCREENSAVER_BTN_GAP),
+        SETTINGS_BTN_MARGIN,
+    );
+    lv_obj_set_style_bg_color(&btn, lv_color_hex_fn(0x1565C0), 0);
+    lv_obj_set_style_radius(&btn, px(6), 0);
+    lv_obj_set_style_pad_all(&btn, 0, 0);
+
+    let label = lv_label_create(&btn);
+    lv_label_set_text(&label, "Screensaver");
+    lv_obj_align(&label, LvAlign::Center, 0, 0);
+    lv_obj_set_style_text_color(&label, lv_color_hex_fn(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(&label, &lv_font_montserrat_30(), 0);
+
+    lv_obj_add_event_cb(
+        &btn,
+        screensaver_click_cb,
+        LV_EVENT_CLICKED,
+        std::ptr::null_mut(),
+    );
+    // LvObj has no Drop, so the LVGL-owned button and label simply outlive these handles.
+}
+
+unsafe extern "C" fn screensaver_click_cb(_e: *mut lv_event_t) {
+    log::info!("simulator: screensaver requested");
+    trigger_screensaver();
 }
 
 // ── Live user_params editor ──
