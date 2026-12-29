@@ -32,6 +32,14 @@ pub mod fs;
 #[path = "fs_zephyr.rs"]
 pub mod fs;
 
+/// The device log file: write buffered lines out before the screen sleeps.
+#[cfg(feature = "platform-desktop")]
+pub mod log_file;
+
+#[cfg(feature = "platform-zephyr")]
+#[path = "log_file_zephyr.rs"]
+pub mod log_file;
+
 mod binary_file;
 
 /// File-backed JKV read/write helpers (platform-agnostic; built on `fs` + `jkv`).
