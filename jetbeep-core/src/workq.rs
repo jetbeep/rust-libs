@@ -83,6 +83,31 @@ impl WorkqInner {
             }
         }
     }
+
+    /// Marks a queued task cancelled; an id that is not queued is ignored. Ids leave
+    /// `cancelled` only when their entry reaches the heap top, so an id whose task already ran
+    /// (a callback re-arming itself with `restart(own_id, ..)`) would stay in the set forever.
+    fn cancel_queued(&mut self, task_id: TaskId) {
+        if self.heap.iter().any(|e| e.task_id == task_id) {
+            self.cancelled.insert(task_id);
+        }
+    }
+
+    /// Drops cancelled entries from the heap top, then pops the first entry due by `now`.
+    fn pop_ready(&mut self, now: Instant) -> Option<TaskEntry> {
+        while let Some(id) = self.heap.peek().map(|e| e.task_id) {
+            if !self.cancelled.remove(&id) {
+                break;
+            }
+            self.heap.pop();
+        }
+
+        if self.heap.peek().is_some_and(|e| e.due <= now) {
+            self.heap.pop()
+        } else {
+            None
+        }
+    }
 }
 
 // The main workq holds `!Send` closures (UI/LVGL callbacks frequently capture
@@ -123,7 +148,7 @@ pub fn restart<F: FnOnce(TaskId) + 'static>(
         let mut inner = wq.borrow_mut();
 
         if task_id != TASK_ID_INVALID {
-            inner.cancelled.insert(task_id);
+            inner.cancel_queued(task_id);
         }
 
         let new_id = inner.alloc_id();
@@ -147,7 +172,7 @@ pub fn cancel(task_id: TaskId) {
         return;
     }
     let _ = MAIN_WORKQ.try_with(|wq| {
-        wq.borrow_mut().cancelled.insert(task_id);
+        wq.borrow_mut().cancel_queued(task_id);
     });
 }
 
@@ -275,6 +300,13 @@ impl BgWorkqInner {
             }
         }
     }
+
+    /// Same contract as `WorkqInner::cancel_queued`.
+    fn cancel_queued(&mut self, task_id: TaskId) {
+        if self.heap.iter().any(|e| e.task_id == task_id) {
+            self.cancelled.insert(task_id);
+        }
+    }
 }
 
 struct BgWorkq {
@@ -356,7 +388,7 @@ pub unsafe fn restart_bg<F: FnOnce(TaskId) + Send + 'static>(
     let mut inner = wq.inner.lock().unwrap();
 
     if task_id != TASK_ID_INVALID {
-        inner.cancelled.insert(task_id);
+        inner.cancel_queued(task_id);
     }
 
     let new_id = inner.alloc_id();
@@ -383,7 +415,7 @@ pub unsafe fn cancel_bg(task_id: TaskId) {
     }
     let wq = bg_workq();
     let mut inner = wq.inner.lock().unwrap();
-    inner.cancelled.insert(task_id);
+    inner.cancel_queued(task_id);
     drop(inner);
     wq.condvar.notify_one();
 }
@@ -422,34 +454,7 @@ pub fn run_loop() -> ! {
 
         // 2. Local heap: extract one ready task (borrow released before
         //    callback runs so the callback may itself submit/cancel tasks).
-        let task = MAIN_WORKQ.with(|wq| {
-            let mut inner = wq.borrow_mut();
-
-            // Drain cancelled entries from the top of the heap.
-            loop {
-                let dominated_by_cancelled = inner
-                    .heap
-                    .peek()
-                    .map(|e| e.task_id)
-                    .is_some_and(|id| inner.cancelled.contains(&id));
-                if dominated_by_cancelled {
-                    let entry = inner.heap.pop().unwrap();
-                    inner.cancelled.remove(&entry.task_id);
-                } else {
-                    break;
-                }
-            }
-
-            if let Some(entry) = inner.heap.peek() {
-                if entry.due <= Instant::now() {
-                    inner.heap.pop()
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        });
+        let task = MAIN_WORKQ.with(|wq| wq.borrow_mut().pop_ready(Instant::now()));
 
         if let Some(entry) = task {
             (entry.callback)(entry.task_id);
@@ -477,5 +482,106 @@ pub fn run_loop() -> ! {
                 let _ = inbox.condvar.wait_timeout(guard, sleep_dur).unwrap();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    // libtest runs every test on its own thread, so each test starts with an empty
+    // thread-local MAIN_WORKQ.
+
+    const REARM_RUNS: u32 = 1000;
+
+    /// Runs due tasks the way `run_loop` does until nothing is due.
+    fn run_due() {
+        while let Some(entry) = MAIN_WORKQ.with(|wq| wq.borrow_mut().pop_ready(Instant::now())) {
+            (entry.callback)(entry.task_id);
+        }
+    }
+
+    fn cancelled_len() -> usize {
+        MAIN_WORKQ.with(|wq| wq.borrow().cancelled.len())
+    }
+
+    /// Re-arms itself with its own, already-run id, like the desktop host's LVGL tick.
+    fn rearm(task_id: TaskId, runs: Rc<Cell<u32>>) {
+        runs.set(runs.get() + 1);
+        if runs.get() < REARM_RUNS {
+            restart(task_id, Duration::ZERO, move |id| rearm(id, runs));
+        }
+    }
+
+    #[test]
+    fn restart_of_an_already_run_id_leaves_cancelled_empty() {
+        let runs = Rc::new(Cell::new(0));
+        let task_runs = Rc::clone(&runs);
+        submit(Duration::ZERO, move |id| rearm(id, task_runs));
+
+        run_due();
+
+        assert_eq!(runs.get(), REARM_RUNS);
+        assert_eq!(cancelled_len(), 0);
+    }
+
+    #[test]
+    fn cancel_of_an_already_run_id_leaves_cancelled_empty() {
+        let id = submit(Duration::ZERO, |_| {});
+        run_due();
+
+        cancel(id);
+
+        assert_eq!(cancelled_len(), 0);
+    }
+
+    #[test]
+    fn cancel_of_a_queued_id_prevents_the_run() {
+        let ran = Rc::new(Cell::new(false));
+        let task_ran = Rc::clone(&ran);
+        let id = submit(Duration::ZERO, move |_| task_ran.set(true));
+
+        cancel(id);
+        run_due();
+
+        assert!(!ran.get());
+        assert_eq!(cancelled_len(), 0);
+    }
+
+    #[test]
+    fn restart_of_a_queued_id_replaces_it() {
+        let ran = Rc::new(RefCell::new(Vec::new()));
+        let old_ran = Rc::clone(&ran);
+        let old = submit(Duration::ZERO, move |_| old_ran.borrow_mut().push("old"));
+        let new_ran = Rc::clone(&ran);
+
+        let new = restart(old, Duration::ZERO, move |_| {
+            new_ran.borrow_mut().push("new")
+        });
+        run_due();
+
+        assert_ne!(new, old);
+        assert_eq!(*ran.borrow(), ["new"]);
+        assert_eq!(cancelled_len(), 0);
+    }
+
+    #[test]
+    fn bg_cancel_marks_only_queued_ids() {
+        let mut inner = BgWorkqInner::new();
+        let queued = inner.alloc_id();
+        let already_run = inner.alloc_id();
+        inner.heap.push(BgTaskEntry {
+            due: Instant::now(),
+            task_id: queued,
+            callback: Box::new(|_| {}),
+        });
+
+        inner.cancel_queued(queued);
+        inner.cancel_queued(already_run);
+
+        assert!(inner.cancelled.contains(&queued));
+        assert_eq!(inner.cancelled.len(), 1);
     }
 }
