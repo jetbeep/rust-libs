@@ -74,6 +74,27 @@ pub fn backlight_get() -> Option<u8> {
     crate::backlight_state::BACKLIGHT.get()
 }
 
+/// Plays an audio file through the main board amplifier.
+///
+/// `path` is relative to the main board audio directory: `audio_play("test.wav", 0)` plays
+/// `/lfs1/audio/test.wav`. Supported files are WAV, mono, 16 bit, IMA-ADPCM or PCM, 8..32 kHz.
+/// `volume` is `1..=100`; `0` selects the default volume.
+///
+/// Resolves once playback has started; it does not wait for the file to finish. A new call
+/// replaces the file that is playing. Errors: `-2` file not found, `-22` unsupported file or
+/// invalid path, `-134` the board has no audio output.
+///
+/// On desktop the file is read from `<fs-root>/lfs1/audio/` and played through the sink set with
+/// [`crate::audio_desktop::set_audio_sink`].
+pub async fn audio_play(path: &str, volume: u8) -> Result<(), Error> {
+    crate::audio_desktop::play(path, volume).await
+}
+
+/// Stops the audio file that is playing, if any.
+pub async fn audio_stop() -> Result<(), Error> {
+    crate::audio_desktop::stop().await
+}
+
 /// Server response: HTTP `status_code` plus the `data` payload, matching the
 /// backend envelope `{ "status_code": <int>, "data": {...} }`.
 #[derive(Clone, Debug, PartialEq)]

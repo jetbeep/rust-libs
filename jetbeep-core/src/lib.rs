@@ -43,6 +43,10 @@ pub mod app_launcher;
 #[cfg(feature = "platform-desktop")]
 pub mod bus;
 
+/// Desktop audio output for `bus::audio_play` (decoder + pluggable sink).
+#[cfg(feature = "platform-desktop")]
+pub mod audio_desktop;
+
 #[cfg(feature = "platform-zephyr")]
 #[path = "bus_zephyr.rs"]
 pub mod bus;

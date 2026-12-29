@@ -2,6 +2,7 @@
 
 use core::time::Duration;
 use alloc::boxed::Box;
+use alloc::ffi::CString;
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -589,6 +590,53 @@ pub async fn barcode_scanner_stop() -> Result<(), Error> {
 	unsafe {
 		let enqueued = poll_cmd_barcode_scanner_stop(
 			i2c_jb_bus_get_bus(i2c_jb_bus_get())    ,
+			Some(cb_simple),
+			user_data as *mut _,
+		);
+		reclaim_on_enqueue_error(enqueued, user_data);
+	}
+	receiver.await.unwrap()
+}
+
+/// Plays an audio file through the main board amplifier.
+///
+/// `path` is relative to the main board audio directory: `audio_play("test.wav", 0)` plays
+/// `/lfs1/audio/test.wav`. Supported files are WAV, mono, 16 bit, IMA-ADPCM or PCM, 8..32 kHz.
+/// `volume` is `1..=100`; `0` selects the default volume.
+///
+/// Resolves once playback has started; it does not wait for the file to finish. A new call
+/// replaces the file that is playing. Errors: `-2` file not found, `-22` unsupported file or
+/// invalid path, `-134` the board has no audio output.
+pub async fn audio_play(path: &str, volume: u8) -> Result<(), Error> {
+	let c_path = CString::new(path).map_err(|_| Error {
+		code: -22,
+		message: "bus::audio_play: path contains a NUL byte".to_string(),
+	})?;
+	let (sender, receiver) = oneshot::channel::<Result<(), Error>>();
+	let user_data = Box::into_raw(Box::new(sender));
+	// SAFETY: `user_data` is the sender boxed for this very call; the C side copies the path
+	// into the request before returning.
+	unsafe {
+		let enqueued = poll_cmd_audio_play(
+			i2c_jb_bus_get_bus(i2c_jb_bus_get()),
+			c_path.as_ptr(),
+			volume as u32,
+			Some(cb_simple),
+			user_data as *mut _,
+		);
+		reclaim_on_enqueue_error(enqueued, user_data);
+	}
+	receiver.await.unwrap()
+}
+
+/// Stops the audio file that is playing, if any.
+pub async fn audio_stop() -> Result<(), Error> {
+	let (sender, receiver) = oneshot::channel::<Result<(), Error>>();
+	let user_data = Box::into_raw(Box::new(sender));
+	// SAFETY: `user_data` is the sender boxed for this very call.
+	unsafe {
+		let enqueued = poll_cmd_audio_stop(
+			i2c_jb_bus_get_bus(i2c_jb_bus_get()),
 			Some(cb_simple),
 			user_data as *mut _,
 		);
